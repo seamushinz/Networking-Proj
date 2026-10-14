@@ -62,5 +62,5 @@ class PeerLogger:
         self._write(text)
 
     def close(self):
-        # TODO: properly close file handler
-        pass
+        self.logger.removeHandler(self.handler)
+        self.handler.close()
