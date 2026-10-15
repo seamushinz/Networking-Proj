@@ -58,10 +58,26 @@ class DataManager:
 					self.have.add(index)
 	@property
 	def complete(self):
-		return len(self.have) == self.config.count
+ 		return len(self.have) == self.config.count
 
 	def put(self, file_id, index, data):
-		raise NotImplementedError('todo')
+		if len(data) != self.config.length(index):
+			raise ValueError('Wrong piece length')
+		
+		if index in self.have:
+			return False
+		
+		self.save_chunk(file_id, index, data)
+		self.have.add(index)
+
+		if self.complete:
+			self.assemble()
+			
+		return True
 
 	def assemble(self):
-		raise NotImplementedError('todo')
+		# sorted chunk numbers
+		with self.final.open('wb') as output:
+			for index in self.list_chunks(self.config.filename):
+				if index in self.have:
+					output.write(self.read_chunk(self.config.filename, index))
