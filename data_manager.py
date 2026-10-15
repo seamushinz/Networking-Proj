@@ -61,23 +61,74 @@ class DataManager:
  		return len(self.have) == self.config.count
 
 	def put(self, file_id, index, data):
-		if len(data) != self.config.length(index):
-			raise ValueError('Wrong piece length')
-		
+		# check for valid data
+		if file_id != self.config.filename:
+			raise ValueError('wrong file name')
+
+		if not isinstance(index, int):
+			raise TypeError('piece index must be int')
+
+		if index < 0:
+			raise ValueError('piece index must be positive')
+
+		if index >= self.config.count:
+			raise ValueError('piece index too large')
+
+		if not isinstance(data, bytes):
+			raise TypeError('piece data must be bytes')
+
+		# compare received piece size with the expected for this file
+		expected_size = self.config.length(index)
+		actual_size = len(data)
+
+		if actual_size != expected_size:
+			raise ValueError('wrong piece length')
+
+		# already have this piece downloaded
 		if index in self.have:
 			return False
-		
+
+		# actually save the piece
 		self.save_chunk(file_id, index, data)
 		self.have.add(index)
 
+		# combine downloaded pieces into the final output file
 		if self.complete:
 			self.assemble()
-			
+
 		return True
 
+	# check and combine pieces into the output file
 	def assemble(self):
-		# sorted chunk numbers
+		if not self.complete:
+			raise ValueError('Still missing pieces')
+
+		filename = self.config.filename
+		piece_count = self.config.count
+		total_size = 0
+
+		# check pieces before opening output file
+		for index in range(piece_count):
+			if index not in self.have:
+				raise ValueError(f'missing piece {index}')
+
+			if not self.has_chunk(filename, index):
+				raise ValueError(f'piece {index} missing from files')
+
+			path = self._chunk_path(filename, index)
+			actual_size = path.stat().st_size
+			expected_size = self.config.length(index)
+
+			if actual_size != expected_size:
+				raise ValueError(f'wrong size for piece {index}')
+
+			total_size = total_size + actual_size
+
+		if total_size != self.config.size:
+			raise ValueError('total size does not match expected from config')
+
+		# write in piece order even if arrived out of order
 		with self.final.open('wb') as output:
-			for index in self.list_chunks(self.config.filename):
-				if index in self.have:
-					output.write(self.read_chunk(self.config.filename, index))
+			for index in range(piece_count):
+				data = self.read_chunk(filename, index)
+				output.write(data)
