@@ -24,6 +24,28 @@ def parse_handshake(data):
         raise ValueError('Invalid handshake')
     return U32.unpack(data[28:])[0]
 
+# len = type + payload
+def encode(kind, payload=b''):
+    return U32.pack(1 + len(payload)) + bytes([kind]) + payload
+
+async def receive(reader, maximum):
+    #unpack the length and read
+    size = U32.unpack(await reader.readexactly(4))[0]
+    if not 1 <= size <= maximum:
+        raise ValueError('Invalid message length')
+    body = await reader.readexactly(size)
+    kind = Type(body[0])
+    payload = body[1:]
+    # empty control payloads
+    if kind.value < 4 and payload:
+        raise ValueError('Control message has a payload')
+    if kind in (Type.HAVE, Type.REQUEST) and len(payload) != 4:
+        raise ValueError('Index must be four bytes')
+    # piece index followed by at least one data byte
+    if kind == Type.PIECE and len(payload) < 5:
+        raise ValueError('Truncated piece')
+    return kind, payload
+
 # highest bit first in byte
 def pack_bits(pieces, count):
     # round up so enough bytes for flags
