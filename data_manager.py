@@ -12,6 +12,7 @@ class DataManager:
 	def __init__(self, root: Path | str, peer_id: str) -> None:
 		self.peer_dir = Path(root) / f"peer_{peer_id}"
 		self.peer_dir.mkdir(parents=True, exist_ok=True)
+		self.have = set()
 
 	def _chunk_path(self, file_id: str, chunk_id: int) -> Path:
 		if not file_id or Path(file_id).name != file_id:
@@ -42,3 +43,25 @@ class DataManager:
 			if path.is_file() and suffix.isdigit():
 				chunks.append(int(suffix))
 		return sorted(chunks)
+	def prepare(self, config, seed):
+		self.config = config
+		self.final = self.peer_dir / config.filename
+		self.have = set()
+		if seed:
+			if not self.final.is_file() or self.final.stat().st_size != config.size:
+				raise ValueError('seed file missing or size wrong')
+			# splig seed into same chunk files used by downloads
+			with self.final.open(mode='rb') as source:
+				for index in range(config.count):
+					data = source.read(config.length(index))
+					self.save_chunk(config.filename, index, data)
+					self.have.add(index)
+	@property
+	def complete(self):
+		return len(self.have) == self.config.count
+
+	def put(self, file_id, index, data):
+		raise NotImplementedError('todo')
+
+	def assemble(self):
+		raise NotImplementedError('todo')
