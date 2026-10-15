@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import random
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from config import load
 from data_manager import DataManager
 from peer_logging import PeerLogger
+from protocol import Type, U32, encode
 
 @dataclass
 class Neighbor:
@@ -25,6 +28,11 @@ class Neighbor:
     pending: object = None
     # bytes received during this selection interval
     downloaded: int = 0
+
+# encodes a message into bytes to send over network and writes to neighbor's connection
+def send(n: Neighbor, kind: Type, payload :bytes = b''):
+    message = encode(kind, payload) #kind could be types
+    n.writer.write(message)
 
 class Peer:
     def __init__(self, peer_id: str, data_root: Path | str = ".") -> None:
@@ -47,6 +55,8 @@ class Peer:
         self.data.prepare(config, info.seed)
         self.running = False
         self.log = PeerLogger(root, int(peer_id))
+        self.neighbors = {}
+        self.reserved = {}
 
     async def start(self) -> None:
         self.running = True
@@ -55,8 +65,59 @@ class Peer:
         self.running = False
         self.log.close()
 
-    def store_chunk(self, file_id: str, chunk_id: int, data: bytes) -> Path:
+    #stores the chunk in this peer using the data manager class to be assembled later into output file
+    def store_chunk(self, file_id: str, chunk_id: int, data: bytes) -> bool:
         return self.data.put(file_id, chunk_id, data)
 
+    # loads a chunk from a file on disk
     def load_chunk(self, file_id: str, chunk_id: int) -> bytes:
         return self.data.read_chunk(file_id, chunk_id)
+
+    # checks whether the neighbor has at least one piece we want
+    def interest(self, n):
+        wants = False
+        for index in n.pieces:
+            if index not in self.data.have:
+                wants = True
+                break
+
+        # only send when our interest changes to not spam messages
+        if wants != n.our_interest:
+            if wants:
+                send(n, Type.INTERESTED)
+            else:
+                send(n, Type.NOT_INTERESTED)
+
+            n.our_interest = wants
+
+
+    # request a piece from this neighbor
+    def request(self, n):
+        # if we're choked, don't request
+        if n.choked:
+            return
+
+        # don't ask for another piece if we're already waiting on a piece from them, AKA pending not empty
+        if n.pending is not None:
+            return
+
+        if self.data.complete:
+            return
+
+        # pieces the neighbor has that we don't have and haven't req from another neighbor
+        choices = []
+        for index in n.pieces:
+            if index in self.data.have:
+                continue
+            if index in self.reserved:
+                continue
+            choices.append(index)
+
+        if not choices:
+            return
+
+        # pick a random option to request
+        index = random.choice(choices)
+        self.reserved[index] = n.id
+        n.pending = (index, time.monotonic()) #note the start time
+        send(n, Type.REQUEST, U32.pack(index))
