@@ -59,6 +59,9 @@ class PeerLogger:
     def download_complete(self):
         self._write("has downloaded the complete file.")
 
+    def server_opened(self, port: int):
+        self._write(f'listening on port {port}.')
+
     def message(self, text):
         self._write(text)
 

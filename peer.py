@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import random
 import time
 from dataclasses import dataclass, field
@@ -50,6 +51,8 @@ class Peer:
                 break
         if info is None:
             raise ValueError('Peer ID is not in PeerInfo.cfg')
+        self.info = info # this peer's config
+        self.infos = infos # all peer configs in file order
 
         self.data = DataManager(root, self.peer_id)
         self.data.prepare(config, info.seed)
@@ -57,12 +60,52 @@ class Peer:
         self.log = PeerLogger(root, int(peer_id))
         self.neighbors = {}
         self.reserved = {}
+        self.server = None
+        self.connections = [] # open connections, must close when done
 
     async def start(self) -> None:
+        # open the server on this peer's assigned port
+        self.server = await asyncio.start_server(
+            self.accept, self.bind, self.info.port
+        )
         self.running = True
+        self.log.server_opened(self.info.port)
 
+        # go through peerinfo cfg until we reach ourself
+        for info in self.infos:
+            if info.id == int(self.peer_id):
+                break
+            await self.connect(info)
+
+    # accept a connection to us
+    def accept(self, reader, writer):
+        self.connections.append(writer) # save writer so we can close it later
+
+    # connect to another peer given their info
+    async def connect(self, info):
+        try:
+            reader, writer = await asyncio.open_connection(info.host, info.port)
+            self.connections.append(writer)
+            self.log.connected_to(info.id)
+        except OSError as error:
+            self.log.message(f'could not connect to Peer {info.id}: {error}')
+
+    # close off new connections and close existing connections
     async def stop(self) -> None:
         self.running = False
+        if self.server is not None:
+            self.server.close()
+            await self.server.wait_closed()
+
+        # close off all senders
+        for writer in self.connections:
+            writer.close()
+        for writer in self.connections:
+            try:
+                await writer.wait_closed()
+            except OSError:
+                pass
+        self.connections.clear()
         self.log.close()
 
     #stores the chunk in this peer using the data manager class to be assembled later into output file
