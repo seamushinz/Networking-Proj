@@ -12,7 +12,10 @@ from pathlib import Path
 from config import load
 from data_manager import DataManager
 from peer_logging import PeerLogger
-from protocol import Type, U32, encode, unpack_bits
+from protocol import (
+    Type, U32, encode, unpack_bits, pack_bits,
+    handshake, parse_handshake, receive
+)
 
 
 @dataclass
@@ -41,6 +44,7 @@ class Peer:
             raise ValueError("peer_id is required")
 
         self.peer_id = str(peer_id)
+        self.id = int(peer_id)
         self.bind = '0.0.0.0'
 
         root = Path(data_root).resolve()
@@ -49,7 +53,7 @@ class Peer:
 
         info = None
         for entry in infos:
-            if entry.id == int(peer_id):
+            if entry.id == self.id:
                 info = entry
                 break
 
@@ -58,14 +62,18 @@ class Peer:
 
         self.info = info # this peer's config
         self.infos = infos # all peer configs in file order
+        self.order = [entry.id for entry in infos]
 
         self.data = DataManager(root, self.peer_id)
         self.data.prepare(config, info.seed)
         self.running = False
-        self.log = PeerLogger(root, int(peer_id))
+        self.log = PeerLogger(root, self.id)
         self.neighbors = {}
         self.reserved = {}
         self.known_complete = set()
+        self.preferred = set()
+        self.optimistic = None
+        self.done = asyncio.Event()
         self.server = None
         self.connections = [] # open connections, must close when done
 
@@ -79,7 +87,7 @@ class Peer:
 
         # go through peerinfo cfg until we reach ourself
         for info in self.infos:
-            if info.id == int(self.peer_id):
+            if info.id == self.id:
                 break
             await self.connect(info)
 
@@ -87,18 +95,24 @@ class Peer:
     def accept(self, reader, writer):
         self.connections.append(writer) # save writer so we can close it later
 
-    # connect to another peer given their info
+    # retry before startup or after a dropped connection
     async def connect(self, info):
-        try:
-            reader, writer = await asyncio.open_connection(info.host, info.port)
-            self.connections.append(writer)
-            self.log.connected_to(info.id)
-        except OSError as error:
-            self.log.message(f'could not connect to Peer {info.id}: {error}')
+        while not self.done.is_set():
+            try:
+                reader, writer = await asyncio.wait_for(
+                    asyncio.open_connection(info.host, info.port), 5
+                )
+                await self.connection(reader, writer, info.id)
+            except (OSError, asyncio.TimeoutError):
+                pass
+
+            if not self.done.is_set():
+                await asyncio.sleep(1)
 
     # close off new connections and close existing connections
     async def stop(self) -> None:
         self.running = False
+        self.done.set()
 
         if self.server is not None:
             self.server.close()
@@ -263,3 +277,75 @@ class Peer:
         # request another piece if possible
         self.request(n)
         self.check_complete()
+
+    # handshake at both ends, followed by bitfields
+    async def connection(self, reader, writer, expected=None):
+        n = None
+
+        try:
+            writer.write(handshake(self.id))
+            await writer.drain()
+
+            raw = await asyncio.wait_for(reader.readexactly(32), 10)
+            other = parse_handshake(raw)
+
+            if other not in self.order or other == self.id:
+                raise ValueError('Unknown or self peer')
+
+            # reply ID matched to the outgoing destination
+            if expected is not None and other != expected:
+                raise ValueError('Handshake peer ID does not match destination')
+
+            # incoming connections only from later cfg entries
+            if expected is None and self.order.index(other) <= self.order.index(self.id):
+                raise ValueError('Incoming peer violates configured connection order')
+
+            if other in self.neighbors:
+                raise ValueError('Duplicate connection')
+
+            n = Neighbor(other, writer)
+            self.send(n, Type.BITFIELD, pack_bits(self.data.have, self.config.count))
+            self.neighbors[other] = n
+
+            if expected is not None:
+                self.log.connected_to(other)
+            else:
+                self.log.connected_from(other)
+
+            # room for the larger of a piece or bitfield message
+            maximum = max(
+                5 + self.config.piece_size,
+                1 + (self.config.count + 7) // 8
+            )
+
+            while True:
+                kind, payload = await receive(reader, maximum)
+                self.handle(n, kind, payload)
+                await writer.drain()
+
+        except (OSError, asyncio.IncompleteReadError, ValueError, asyncio.TimeoutError) as exc:
+            if not self.done.is_set():
+                self.log.message(f'connection ended: {exc!r}.')
+
+        finally:
+            # old connection cleanup without removing a replacement
+            if n is not None and self.neighbors.get(n.id) is n:
+                self.release(n)
+                del self.neighbors[n.id]
+                self.preferred.discard(n.id)
+
+                if self.optimistic == n.id:
+                    self.optimistic = None
+
+                self.refresh()
+
+            writer.close()
+
+            try:
+                await asyncio.wait_for(writer.wait_closed(), 2)
+            except (OSError, asyncio.TimeoutError):
+                pass
+
+    # uploads limited to preferred and optimistic neighbors
+    def apply_choking(self):
+        pass
