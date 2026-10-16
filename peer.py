@@ -12,7 +12,7 @@ from pathlib import Path
 from config import load
 from data_manager import DataManager
 from peer_logging import PeerLogger
-from protocol import Type, U32, encode
+from protocol import Type, U32, encode, unpack_bits
 
 
 @dataclass
@@ -31,6 +31,8 @@ class Neighbor:
     pending: object = None
     # bytes received during this selection interval
     downloaded: int = 0
+    # tracks the first message after handshake
+    first: bool = True
 
 
 class Peer:
@@ -63,6 +65,7 @@ class Peer:
         self.log = PeerLogger(root, int(peer_id))
         self.neighbors = {}
         self.reserved = {}
+        self.known_complete = set()
         self.server = None
         self.connections = [] # open connections, must close when done
 
@@ -170,7 +173,7 @@ class Peer:
 
     # check if all peers are finished
     def check_complete(self):
-        raise NotImplementedError('pending later step')
+        pass
 
     # read and validate a piece index
     def index(self, payload):
@@ -178,6 +181,85 @@ class Peer:
         self.config.length(i)
         return i
 
-    # process incoming messages
+    # process incoming messages from a neighbor
     def handle(self, n, kind, payload):
-        raise NotImplementedError('pending later step')
+        if kind == Type.BITFIELD:
+            # bitfield only allowed as first message
+            if not n.first:
+                raise ValueError('Bitfield must be the first message')
+
+            n.pieces = unpack_bits(payload, self.config.count)
+            self.interest(n)
+
+        elif kind == Type.HAVE:
+            # neighbor has a new piece
+            i = self.index(payload)
+            n.pieces.add(i)
+            self.log.received_have(n.id, i)
+            self.interest(n)
+
+        elif kind == Type.INTERESTED:
+            # neighbor wants our pieces
+            n.interested = True
+            self.log.received_interested(n.id)
+
+        elif kind == Type.NOT_INTERESTED:
+            # neighbor no longer wants our pieces
+            n.interested = False
+            self.log.received_not_interested(n.id)
+
+        elif kind == Type.CHOKE:
+            # neighbor stopped allowing downloads
+            n.choked = True
+            self.release(n)
+            self.log.choked_by(n.id)
+            self.refresh()
+
+        elif kind == Type.UNCHOKE:
+            # neighbor allows downloads again
+            n.choked = False
+            self.log.unchoked_by(n.id)
+
+        elif kind == Type.REQUEST:
+            # send requested piece if allowed
+            i = self.index(payload)
+
+            if not n.choking and i in self.data.have:
+                self.send(
+                    n,
+                    Type.PIECE,
+                    U32.pack(i) + self.load_chunk(self.config.filename, i)
+                )
+
+        elif kind == Type.PIECE:
+            # process received piece
+            i = self.index(payload)
+
+            # clear matching pending request
+            if n.pending is not None and n.pending[0] == i:
+                self.release(n)
+
+            # store piece if we don't already have it
+            if self.store_chunk(self.config.filename, i, payload[4:]):
+                n.downloaded += len(payload) - 4
+                self.log.piece_downloaded(n.id, i, len(self.data.have))
+
+                # tell all neighbors we have this piece
+                for other in self.neighbors.values():
+                    self.send(other, Type.HAVE, U32.pack(i))
+
+                if self.data.complete:
+                    self.log.download_complete()
+
+                self.refresh()
+
+        # first message has now been processed
+        n.first = False
+
+        # track neighbors that have all pieces
+        if len(n.pieces) == self.config.count:
+            self.known_complete.add(n.id)
+
+        # request another piece if possible
+        self.request(n)
+        self.check_complete()
