@@ -76,24 +76,63 @@ class Peer:
         self.done = asyncio.Event()
         self.server = None
         self.connections = [] # open connections, must close when done
+        self.tasks = set() # active connection and timer tasks
+        self.timeout = 30 # seconds before retrying a stalled request
+
+    # track background tasks and remove them when finished
+    def task(self, coro):
+        task = asyncio.create_task(coro)
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
+        return task
+
+    # separate configured intervals for both selections
+    async def timer(self):
+        # monotonic time for stable deadlines
+        now = time.monotonic()
+        preferred_at = now + self.config.interval
+        optimistic_at = now + self.config.optimistic
+        while not self.done.is_set():
+            await asyncio.sleep(0.1)
+            now = time.monotonic()
+            if now >= preferred_at:
+                self.choose_preferred()
+                preferred_at = now + self.config.interval
+            if now >= optimistic_at:
+                self.choose_optimistic()
+                optimistic_at = now + self.config.optimistic
+            # stalled request released; connection closed for retry
+            for n in list(self.neighbors.values()):
+                if n.pending is not None and now - n.pending[1] > self.timeout:
+                    self.release(n)
+                    n.writer.close()
+            self.refresh()
+            self.check_complete()
 
     async def start(self) -> None:
-        # open the server on this peer's assigned port
-        self.server = await asyncio.start_server(
-            self.accept, self.bind, self.info.port
-        )
+        def accept(reader, writer):
+            self.task(self.connection(reader, writer))
+
+        # listener before outgoing connections
+        self.server = await asyncio.start_server(accept, self.bind, self.info.port)
         self.running = True
-        self.log.server_opened(self.info.port)
+        print(f'Peer {self.id} listening on {self.bind}:{self.info.port}', flush=True)
+        position = self.order.index(self.id)
+        # connect only to earlier cfg entries
+        for info in self.infos[:position]:
+            self.task(self.connect(info))
+        self.task(self.timer())
+        self.check_complete()
 
-        # go through peerinfo cfg until we reach ourself
-        for info in self.infos:
-            if info.id == self.id:
-                break
-            await self.connect(info)
-
-    # accept a connection to us
-    def accept(self, reader, writer):
-        self.connections.append(writer) # save writer so we can close it later
+    async def run(self):
+        # keep uploading until every peer is complete
+        await self.done.wait()
+        pending_writes = []
+        for neighbor in self.neighbors.values():
+            pending_writes.append(neighbor.writer.drain())
+        await asyncio.gather(*pending_writes, return_exceptions=True)
+        await asyncio.sleep(2)
+        print(f'Peer {self.id}: all peers have the complete file.', flush=True)
 
     # retry before startup or after a dropped connection
     async def connect(self, info):
@@ -105,30 +144,21 @@ class Peer:
                 await self.connection(reader, writer, info.id)
             except (OSError, asyncio.TimeoutError):
                 pass
-
             if not self.done.is_set():
                 await asyncio.sleep(1)
 
-    # close off new connections and close existing connections
     async def stop(self) -> None:
         self.running = False
         self.done.set()
-
         if self.server is not None:
             self.server.close()
             await self.server.wait_closed()
-
-        # close off all senders
-        for writer in self.connections:
-            writer.close()
-
-        for writer in self.connections:
-            try:
-                await writer.wait_closed()
-            except OSError:
-                pass
-
-        self.connections.clear()
+        # stop connections and timers before closing the log
+        tasks = list(self.tasks)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        self.tasks.clear()
         self.log.close()
 
     # stores the chunk in this peer using the data manager class to be assembled later into output file
@@ -187,7 +217,11 @@ class Peer:
 
     # check if all peers are finished
     def check_complete(self):
-        pass
+        if self.data.complete:
+            self.known_complete.add(self.id)
+        # all configured peers complete before shutdown
+        if set(self.order).issubset(self.known_complete):
+            self.done.set()
 
     # read and validate a piece index
     def index(self, payload):
@@ -348,4 +382,37 @@ class Peer:
 
     # uploads limited to preferred and optimistic neighbors
     def apply_choking(self):
+        allowed = self.preferred.copy()
+        if self.optimistic is not None:
+            allowed.add(self.optimistic)
+        for n in self.neighbors.values():
+            choke = n.id not in allowed
+            # CHOKE or UNCHOKE only on a state change
+            if choke != n.choking:
+                n.choking = choke
+                self.send(n, Type.CHOKE if choke else Type.UNCHOKE)
+
+    def choose_preferred(self):
+        interested = []
+        for neighbor in self.neighbors.values():
+            if neighbor.interested:
+                interested.append(neighbor)
+        # random order first to break equal-rate ties
+        random.shuffle(interested)
+        # random choice when complete; otherwise ranked by received bytes
+        if not self.data.complete:
+            interested.sort(key=lambda n: n.downloaded, reverse=True)
+        selected = set()
+        for neighbor in interested[:self.config.preferred]:
+            selected.add(neighbor.id)
+        if selected != self.preferred:
+            self.preferred = selected
+            self.log.preferred_changed(selected)
+        # reset byte counts for the next interval
+        for n in self.neighbors.values():
+            n.downloaded = 0
+        self.apply_choking()
+
+    # interested neighbors that are currently choked
+    def choose_optimistic(self):
         pass
