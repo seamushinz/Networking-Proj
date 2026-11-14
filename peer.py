@@ -415,4 +415,19 @@ class Peer:
 
     # interested neighbors that are currently choked
     def choose_optimistic(self):
-        pass
+        choices = []
+        for neighbor in self.neighbors.values():
+            if neighbor.choking and neighbor.interested:
+                choices.append(neighbor.id)
+        if choices:
+            selected = random.choice(choices)
+        else:
+            selected = None
+        if selected != self.optimistic:
+            self.optimistic = selected
+            if selected is not None:
+                self.log.optimistic_changed(selected)
+        self.apply_choking()
+
+    # separate configured intervals for both selections
+    #async def timer(self):
