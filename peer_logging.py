@@ -1,5 +1,4 @@
 import logging
-import asyncio
 # helper for logging all events
 # to be used in peer process to maintain consistency across logging
 class PeerLogger:

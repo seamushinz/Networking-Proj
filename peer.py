@@ -1,5 +1,5 @@
 
-# Peer logic will run here
+# peer connections and file transfers
 
 from __future__ import annotations
 
@@ -75,7 +75,6 @@ class Peer:
         self.optimistic = None
         self.done = asyncio.Event()
         self.server = None
-        self.connections = [] # open connections, must close when done
         self.tasks = set() # active connection and timer tasks
         self.timeout = 30 # seconds before retrying a stalled request
 
@@ -428,6 +427,3 @@ class Peer:
             if selected is not None:
                 self.log.optimistic_changed(selected)
         self.apply_choking()
-
-    # separate configured intervals for both selections
-    #async def timer(self):
