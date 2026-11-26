@@ -1,0 +1,9 @@
+*
+!Dockerfile
+!config.py
+!demo.py
+!peerProcess.py
+!peer.py
+!protocol.py
+!data_manager.py
+!peer_logging.py
