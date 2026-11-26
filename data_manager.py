@@ -22,7 +22,7 @@ class DataManager:
 		return self.peer_dir / f"{file_id}.chunk_{chunk_id}"
 
 	def save_chunk(self, file_id: str, chunk_id: int, data: bytes) -> Path:
-		"""Write one chunk atomically enough for local peer use."""
+		# write one chunk
 		if not isinstance(data, bytes):
 			raise TypeError("data must be bytes")
 		path = self._chunk_path(file_id, chunk_id)
