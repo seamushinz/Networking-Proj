@@ -21,7 +21,7 @@ def parse_args() -> argparse.Namespace:
 async def run_peer(peer: Peer) -> None:
     try:
         await peer.start()
-        await asyncio.Event().wait()
+        await peer.run()
     finally:
         await peer.stop()
 
