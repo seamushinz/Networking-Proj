@@ -43,6 +43,8 @@ class DataManager:
 			if path.is_file() and suffix.isdigit():
 				chunks.append(int(suffix))
 		return sorted(chunks)
+
+	# prepares which file this peer is sharing and what pieces it has
 	def prepare(self, config, seed):
 		self.config = config
 		self.final = self.peer_dir / config.filename
@@ -50,12 +52,13 @@ class DataManager:
 		if seed:
 			if not self.final.is_file() or self.final.stat().st_size != config.size:
 				raise ValueError('seed file missing or size wrong')
-			# splig seed into same chunk files used by downloads
+			# split seed into same chunk files used by downloads
 			with self.final.open(mode='rb') as source:
 				for index in range(config.count):
 					data = source.read(config.length(index))
 					self.save_chunk(config.filename, index, data)
 					self.have.add(index)
+
 	@property
 	def complete(self):
  		return len(self.have) == self.config.count
