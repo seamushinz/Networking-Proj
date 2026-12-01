@@ -1,11 +1,13 @@
 # Networking Project
 
+This is a fully completed version of the Networking Final Project. Every project requirement is succesfully implemented.
+
 ## Team
 
-- Seamus Hinz
-- Hong Ouyang
-- Brody Michaels
-- Tyler Summerville
+- Seamus Hinz - Built TCP listening and connection, ougoing messages and piece requests, and set up the peer logging system. Also wrote walkthrough part of report.
+- Hong Ouyang - Implmented protocol including handshake, message framing, and reading from TCP, added functionality to save downloaded pieces and reconstruct the final file, and assisted with setup section of report.
+- Brody Michaels - Implemented config loading, bitfield encoding and decoding, splitting up seed file, and docker support as well as various bugfixes.
+- Tyler Summerville - Built incoming message handling system, ordering for connections, neighbor selection and choking functionality, and detecting and verifying when all peers are finished.
 
 ## Setup
 
@@ -142,7 +144,7 @@ docker network rm networking-project
 
 The downloaded files and logs stay in `$runRoot`. Cleanup frees the container and network names for the next run. If a run failed, stop any remaining containers in Docker Desktop before cleanup.
 
-# How it Works
+# How it Works / Implementation
 1. Each peer reads their `Common.cfg` for their file and timing settings and `PeerInfo.cfg` for IDs of each peer, listening port, and whether it starts with the full file (`config.py - config.load()`). They then initialize their own storage for file pieces (`data_manager.py - DataManager.prepare()`). A seed splits the original file into chunks, and all other peers start with an empty piece set.
 2. Each peer can then establish TCP connections to connect to other peers above themselves as ordered in `PeerInfo.cfg` (`Peer.start()`), which creates the full peer-to-peer network (`Peer.connect()`).
 3. From this TCP connection, a 32-byte handshake is exchanged to identify peers (`protocol.py - parse_handshake()`)
@@ -153,3 +155,6 @@ The downloaded files and logs stay in `$runRoot`. Cleanup frees the container an
 6. Once the peer recieves and stores the new piece from the peer it requested from (`data_manager.py - DataManager.put()`), it will message all connected neighbors `HAVE` with the index of the piece it just received in order to keep all peers in sync and informed of what data is available where (`peer.py - Peer.handle()`).
 7. Once a peer has all pieces, it will read the chunk files in index order and write out the finished `tree.jpg` in its `peer_[id]/` directory (`data_manager.py - DataManager.assemble()`).
 8. Each peer will keep sharing their pieces until it knows that every peer has the full file from their bitfields and `HAVE` messages (`Peer.check_complete()`). `demo.py` then checks the files' SHA-256 hashes after all peer process are finished against the original seed for each peer to ensure they have been downloaded correctly when running the local demo.
+
+# AI Usage
+AI was used lightly to help with figuring out how to handle connections in Python as well as assisting with setting up our Docker demo. It did not write any large portions of our code, and during development we used it only to help with figuring out any issues we ran into or if we were on the right track with our implementation. Our code has been commented and documented to show our understanding of the project and how it works.
